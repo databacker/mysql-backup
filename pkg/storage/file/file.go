@@ -39,7 +39,7 @@ func (f *File) Protocol() string {
 }
 
 func (f *File) URL() string {
-	return f.url.String()
+	return f.url.Redacted()
 }
 
 func (f *File) ReadDir(ctx context.Context, dirname string, logger *log.Entry) ([]fs.FileInfo, error) {

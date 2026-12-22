@@ -109,7 +109,7 @@ func (s *SMB) Protocol() string {
 }
 
 func (s *SMB) URL() string {
-	return s.url.String()
+	return s.url.Redacted()
 }
 
 func (s *SMB) ReadDir(ctx context.Context, dirname string, logger *log.Entry) ([]os.FileInfo, error) {
