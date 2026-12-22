@@ -56,6 +56,7 @@ func Tar(src string, writer io.WriteCloser) error {
 
 		// copy file data into tar writer
 		if _, err := io.Copy(tw, f); err != nil {
+			_ = f.Close()
 			return err
 		}
 
@@ -67,60 +68,73 @@ func Tar(src string, writer io.WriteCloser) error {
 	})
 }
 
+func resolveTarTarget(cleanDst, name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("tar entry has empty name")
+	}
+	if filepath.IsAbs(name) || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "\\") {
+		return "", fmt.Errorf("tar entry %q uses an absolute path", name)
+	}
+	target := filepath.Join(cleanDst, name)
+	rel, err := filepath.Rel(cleanDst, target)
+	if err != nil {
+		return "", fmt.Errorf("invalid tar entry path %q: %w", name, err)
+	}
+	if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("tar entry %q escapes destination directory %q", name, cleanDst)
+	}
+	return target, nil
+}
+
+func extractRegularFile(target string, mode int64, r io.Reader) error {
+	if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(mode)&0777)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func Untar(r io.Reader, dst string) error {
+	cleanDst := filepath.Clean(dst)
 	tr := tar.NewReader(r)
 
 	for {
 		header, err := tr.Next()
 
 		switch {
-
-		// if no more files are found return
 		case err == io.EOF:
 			return nil
-
-		// return any other error
 		case err != nil:
 			return err
-
-		// if the header is nil, just skip it (not sure how this happens)
 		case header == nil:
 			continue
 		}
 
-		// the target location where the dir/file should be created
-		target := filepath.Join(dst, header.Name)
+		target, err := resolveTarTarget(cleanDst, header.Name)
+		if err != nil {
+			return err
+		}
 
-		// the following switch could also be done using fi.Mode(), not sure if there
-		// a benefit of using one vs. the other.
-		// fi := header.FileInfo()
-
-		// check the file type
 		switch header.Typeflag {
-
-		// if its a dir and it doesn't exist create it
 		case tar.TypeDir:
 			if _, err := os.Stat(target); err != nil {
 				if err := os.MkdirAll(target, 0755); err != nil {
 					return err
 				}
 			}
-
-		// if it's a file create it
 		case tar.TypeReg:
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR, os.FileMode(header.Mode))
-			if err != nil {
+			if err := extractRegularFile(target, header.Mode, tr); err != nil {
 				return err
 			}
-
-			// copy over contents
-			if _, err := io.Copy(f, tr); err != nil {
-				return err
-			}
-
-			// manually close here after each file operation; defering would cause each file close
-			// to wait until all operations have completed.
-			_ = f.Close()
+		case tar.TypeSymlink, tar.TypeLink:
+			return fmt.Errorf("unsupported link entry %q in tar archive", header.Name)
 		}
 	}
 }
