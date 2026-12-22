@@ -227,6 +227,9 @@ func rootCmd(execs execs) (*cobra.Command, error) {
 					Password: v.GetString("smb-pass"),
 					Domain:   v.GetString("smb-domain"),
 				},
+				SSH: credentials.SSHCreds{
+					AcceptNewHostKey: v.GetBool("scp-accept-new"),
+				},
 			}
 			cmdConfig.logger = logger
 
@@ -295,6 +298,12 @@ func rootCmd(execs execs) (*cobra.Command, error) {
 		return nil, err
 	}
 	if err := v.BindEnv("smb-domain", "SMB_DOMAIN"); err != nil {
+		return nil, err
+	}
+
+	// scp options
+	pflags.Bool("scp-accept-new", false, "Allow unknown SSH host keys without writing to known_hosts (still rejects mismatched keys); ignored if not using scp.")
+	if err := v.BindEnv("scp-accept-new", "SCP_ACCEPT_NEW"); err != nil {
 		return nil, err
 	}
 

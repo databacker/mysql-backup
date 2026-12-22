@@ -2,6 +2,7 @@ package scp
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -26,6 +27,7 @@ import (
 	gliderssh "github.com/gliderlabs/ssh"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 const (
@@ -239,6 +241,9 @@ func TestConnection(t *testing.T) {
 			t.Fatalf("failed to create SSH public key: %v", err)
 		}
 		server.UserKeys = append(server.UserKeys, sshPub)
+		if err := testWriteKnownHost(tmpDir, server.Addr, server.Key.PublicKey()); err != nil {
+			t.Fatalf("write known_hosts: %v", err)
+		}
 
 		handler := New(url.URL{Scheme: "scp", Host: server.Addr})
 		_, err = handler.getSSHClient()
@@ -277,6 +282,9 @@ Host testhost
 			t.Fatalf("failed to create SSH public key: %v", err)
 		}
 		server.UserKeys = append(server.UserKeys, sshPub)
+		if err := testWriteKnownHost(tmpDir, server.Addr, server.Key.PublicKey()); err != nil {
+			t.Fatalf("write known_hosts: %v", err)
+		}
 
 		handler := New(url.URL{Scheme: "scp", Host: server.Addr})
 		_, err = handler.getSSHClient()
@@ -418,7 +426,182 @@ func testStartServerWithKeys(t *testing.T) *Server {
 		t.Fatalf("failed to create SSH public key: %v", err)
 	}
 	server.UserKeys = append(server.UserKeys, sshPub)
+	if err := testWriteKnownHost(tmpDir, server.Addr, server.Key.PublicKey()); err != nil {
+		t.Fatalf("write known_hosts: %v", err)
+	}
 	return server
+}
+
+func testWriteKnownHost(dir, addr string, key ssh.PublicKey) error {
+	line := knownhosts.Line([]string{knownhosts.Normalize(addr)}, key) + "\n"
+	return os.WriteFile(filepath.Join(dir, "known_hosts"), []byte(line), 0600)
+}
+
+func TestHostKeyVerification(t *testing.T) {
+	setupClientKeys := func(t *testing.T, server *Server) string {
+		t.Helper()
+		tmpDir := t.TempDir()
+		t.Setenv("SSH_HOME", tmpDir)
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("generate keypair: %v", err)
+		}
+		if err := testWriteKeypairToDir(pub, priv, tmpDir); err != nil {
+			t.Fatalf("write keypair: %v", err)
+		}
+		sshPub, err := ssh.NewPublicKey(pub)
+		if err != nil {
+			t.Fatalf("ssh public key: %v", err)
+		}
+		server.UserKeys = append(server.UserKeys, sshPub)
+		return tmpDir
+	}
+
+	t.Run("rejects missing known_hosts by default", func(t *testing.T) {
+		server := testStartServer(t)
+		setupClientKeys(t, server)
+
+		handler := New(url.URL{Scheme: "scp", Host: server.Addr})
+		_, err := handler.getSSHClient()
+		if err == nil {
+			t.Fatal("expected missing known_hosts to be rejected")
+		}
+		if !strings.Contains(err.Error(), "known_hosts") || !strings.Contains(err.Error(), "not found") || !strings.Contains(err.Error(), "verify the fingerprint") {
+			t.Fatalf("unexpected error for missing known_hosts: %v", err)
+		}
+	})
+
+	t.Run("rejects unknown host when known_hosts exists without entry", func(t *testing.T) {
+		server := testStartServer(t)
+		tmpDir := setupClientKeys(t, server)
+
+		_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherSigner, err := ssh.NewSignerFromKey(otherPriv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := testWriteKnownHost(tmpDir, "192.0.2.1:22", otherSigner.PublicKey()); err != nil {
+			t.Fatal(err)
+		}
+
+		handler := New(url.URL{Scheme: "scp", Host: server.Addr})
+		_, err = handler.getSSHClient()
+		if err == nil {
+			t.Fatal("expected unknown host key to be rejected")
+		}
+		if !strings.Contains(err.Error(), "unknown SSH host key") || !strings.Contains(err.Error(), "verify the fingerprint") {
+			t.Fatalf("unexpected error for unknown host key: %v", err)
+		}
+	})
+
+	t.Run("rejects mismatched host key even with accept-new", func(t *testing.T) {
+		server := testStartServer(t)
+		tmpDir := setupClientKeys(t, server)
+
+		_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherSigner, err := ssh.NewSignerFromKey(otherPriv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := testWriteKnownHost(tmpDir, server.Addr, otherSigner.PublicKey()); err != nil {
+			t.Fatal(err)
+		}
+
+		handler := New(url.URL{Scheme: "scp", Host: server.Addr}, WithAcceptNewHostKey(true))
+		_, err = handler.getSSHClient()
+		if err == nil {
+			t.Fatal("expected mismatched host key to be rejected")
+		}
+		if !strings.Contains(err.Error(), "SSH host key mismatch") {
+			t.Fatalf("unexpected error for mismatched host key: %v", err)
+		}
+	})
+
+	t.Run("accept-new allows unknown host without modifying known_hosts", func(t *testing.T) {
+		server := testStartServer(t)
+		tmpDir := setupClientKeys(t, server)
+
+		handler := New(url.URL{Scheme: "scp", Host: server.Addr}, WithAcceptNewHostKey(true))
+		c, err := handler.getSSHClient()
+		if err != nil {
+			t.Fatalf("expected accept-new to allow unknown host key, got: %v", err)
+		}
+		_ = c.Close()
+
+		if _, err := os.Stat(filepath.Join(tmpDir, "known_hosts")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected known_hosts not to be created or modified, stat err=%v", err)
+		}
+
+		// Subsequent strict client still rejects because known_hosts was not modified
+		strict := New(url.URL{Scheme: "scp", Host: server.Addr})
+		if _, err := strict.getSSHClient(); err == nil || !strings.Contains(err.Error(), "known_hosts") {
+			t.Fatalf("expected strict client to reject unknown host due to missing known_hosts, got: %v", err)
+		}
+	})
+
+	t.Run("accept-new preserves existing known_hosts file contents", func(t *testing.T) {
+		server := testStartServer(t)
+		tmpDir := setupClientKeys(t, server)
+
+		_, otherPriv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherSigner, err := ssh.NewSignerFromKey(otherPriv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := testWriteKnownHost(tmpDir, "192.0.2.1:22", otherSigner.PublicKey()); err != nil {
+			t.Fatal(err)
+		}
+		knownHostsPath := filepath.Join(tmpDir, "known_hosts")
+		before, err := os.ReadFile(knownHostsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		handler := New(url.URL{Scheme: "scp", Host: server.Addr}, WithAcceptNewHostKey(true))
+		c, err := handler.getSSHClient()
+		if err != nil {
+			t.Fatalf("expected accept-new to allow unknown host key, got: %v", err)
+		}
+		_ = c.Close()
+
+		after, err := os.ReadFile(knownHostsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Fatalf("expected existing known_hosts not to be modified; before=%q after=%q", before, after)
+		}
+	})
+
+	t.Run("ssh_config StrictHostKeyChecking accept-new allows unknown host without modifying known_hosts", func(t *testing.T) {
+		server := testStartServer(t)
+		tmpDir := setupClientKeys(t, server)
+
+		cfg := "Host *\n    StrictHostKeyChecking accept-new\n"
+		if err := os.WriteFile(filepath.Join(tmpDir, "config"), []byte(cfg), 0600); err != nil {
+			t.Fatalf("write ssh config: %v", err)
+		}
+
+		handler := New(url.URL{Scheme: "scp", Host: server.Addr})
+		c, err := handler.getSSHClient()
+		if err != nil {
+			t.Fatalf("expected ssh_config StrictHostKeyChecking accept-new to succeed, got: %v", err)
+		}
+		_ = c.Close()
+
+		if _, err := os.Stat(filepath.Join(tmpDir, "known_hosts")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected known_hosts not to be created, stat err=%v", err)
+		}
+	})
 }
 
 type Server struct {

@@ -214,8 +214,13 @@ The default port is `22`; you can override it with `scp://hostname:port/path`.
 The `scp` implementation respects the following configuration:
 
 * user's ssh config file, by default `$HOME/.ssh/config`
+* user's `known_hosts` file, by default `$HOME/.ssh/known_hosts`
 * user's identity keys, by default `$HOME/.ssh/id_rsa`, `$HOME/.ssh/id_dsa`, etc.
-* override the directory for finding `config` and identity key files via `SSH_HOME`
+* override the directory for finding `config`, `known_hosts`, and identity key files via `SSH_HOME`
+
+Server host keys are verified against `known_hosts`. Unknown hosts (or a missing `known_hosts` file) are rejected by default, and mismatched keys are always rejected. Verify the server fingerprint out-of-band before adding host keys to `known_hosts` (for example with `ssh-keyscan`).
+
+If you want to allow unknown hosts without modifying `known_hosts`, pass `--scp-accept-new`, set `SCP_ACCEPT_NEW=true`, or configure `StrictHostKeyChecking accept-new` in your SSH `config`. Unlike OpenSSH `accept-new`, this does not write new keys to `known_hosts`, so strict connections will keep rejecting the host until you add its key manually; mismatched keys are still rejected.
 
 As of this writing, the SCP implementation is basic and may not support all features of the SCP protocol.
 
