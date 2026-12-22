@@ -40,7 +40,7 @@ func (e *Executor) Restore(ctx context.Context, opts RestoreOptions) error {
 	if err != nil {
 		pullSpan.RecordError(err)
 		pullSpan.End()
-		return fmt.Errorf("failed to pull target %s: %v", opts.Target, err)
+		return fmt.Errorf("failed to pull target %s: %v", opts.Target.URL(), err)
 	}
 	pullSpan.SetAttributes(
 		attribute.Int64(string(api.BackupAttrCopied), copied),

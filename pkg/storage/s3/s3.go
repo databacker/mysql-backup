@@ -142,7 +142,7 @@ func (s *S3) Protocol() string {
 }
 
 func (s *S3) URL() string {
-	return s.url.String()
+	return s.url.Redacted()
 }
 
 func (s *S3) ReadDir(ctx context.Context, dirname string, logger *log.Entry) ([]fs.FileInfo, error) {

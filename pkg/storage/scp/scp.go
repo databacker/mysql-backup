@@ -135,7 +135,7 @@ func (s *SCP) Protocol() string {
 }
 
 func (s *SCP) URL() string {
-	return s.url.String()
+	return s.url.Redacted()
 }
 
 func (s *SCP) ReadDir(ctx context.Context, dirname string, logger *log.Entry) ([]fs.FileInfo, error) {
