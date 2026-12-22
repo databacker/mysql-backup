@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	scp "github.com/bramvdbogaerde/go-scp"
@@ -18,6 +19,7 @@ import (
 	log "github.com/sirupsen/logrus"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 var baseIdentityFileNames = []string{
@@ -28,11 +30,15 @@ var baseIdentityFileNames = []string{
 	"id_rsa",        // still common, though SHA-1 is discouraged
 }
 
-func getIdentityFiles() []string {
-	idFileDir := os.Getenv("SSH_HOME")
-	if idFileDir == "" {
-		idFileDir = filepath.Join(os.Getenv("HOME"), ".ssh")
+func sshHomeDir() string {
+	if dir := os.Getenv("SSH_HOME"); dir != "" {
+		return dir
 	}
+	return filepath.Join(os.Getenv("HOME"), ".ssh")
+}
+
+func getIdentityFiles() []string {
+	idFileDir := sshHomeDir()
 	var files []string
 	for _, name := range baseIdentityFileNames {
 		filename := filepath.Join(idFileDir, name)
@@ -45,11 +51,24 @@ func getIdentityFiles() []string {
 }
 
 type SCP struct {
-	url url.URL
+	url              url.URL
+	acceptNewHostKey bool
 }
 
-func New(u url.URL) *SCP {
-	return &SCP{u}
+type Option func(*SCP)
+
+func WithAcceptNewHostKey(accept bool) Option {
+	return func(s *SCP) {
+		s.acceptNewHostKey = accept
+	}
+}
+
+func New(u url.URL, opts ...Option) *SCP {
+	s := &SCP{url: u}
+	for _, opt := range opts {
+		opt(s)
+	}
+	return s
 }
 
 func (s *SCP) Pull(ctx context.Context, source, target string, logger *log.Entry) (int64, error) {
@@ -230,11 +249,21 @@ func (s *SCP) getSSHClient() (*ssh.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("failed to get SSH auth methods: %w", err)
 	}
+	if port == "" {
+		port = "22"
+	}
+	strictCfg, err := sshConfig.Get(hostname, "StrictHostKeyChecking")
+	if err != nil {
+		return nil, fmt.Errorf("error getting StrictHostKeyChecking from SSH config: %w", err)
+	}
+	acceptNew := s.acceptNewHostKey || strings.EqualFold(strings.TrimSpace(strictCfg), "accept-new")
+	hostKeyCallback := s.hostKeyCallback(acceptNew)
+
 	clientConfig := &ssh.ClientConfig{
 		User:            username,
 		Auth:            authMethods,
 		Timeout:         15 * time.Second,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // TODO: use a proper host key callback in production
+		HostKeyCallback: hostKeyCallback,
 	}
 
 	client, err := ssh.Dial("tcp", net.JoinHostPort(hostname, port), clientConfig)
@@ -257,12 +286,42 @@ func (s *SCP) getSCPClient() (*scp.Client, error) {
 	return &client, nil
 }
 
-func loadSSHConfig() (*ssh_config.Config, error) {
-	idFileDir := os.Getenv("SSH_HOME")
-	if idFileDir == "" {
-		idFileDir = filepath.Join(os.Getenv("HOME"), ".ssh")
+func (s *SCP) hostKeyCallback(acceptNew bool) ssh.HostKeyCallback {
+	knownHostsPath := filepath.Join(sshHomeDir(), "known_hosts")
+	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+		fp := ssh.FingerprintSHA256(key)
+		callback, err := knownhosts.New(knownHostsPath)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				if acceptNew {
+					return nil
+				}
+				return fmt.Errorf("SSH known_hosts file %q not found (received fingerprint %s); verify the fingerprint out-of-band before adding the host key (e.g. via ssh-keyscan), or set --scp-accept-new", knownHostsPath, fp)
+			}
+			return fmt.Errorf("failed to load known_hosts %q: %w", knownHostsPath, err)
+		}
+
+		err = callback(hostname, remote, key)
+		if err == nil {
+			return nil
+		}
+
+		var keyErr *knownhosts.KeyError
+		if errors.As(err, &keyErr) {
+			if len(keyErr.Want) > 0 {
+				return fmt.Errorf("SSH host key mismatch for %s (received %s, known_hosts %q): %w", hostname, fp, knownHostsPath, err)
+			}
+			if acceptNew {
+				return nil
+			}
+			return fmt.Errorf("unknown SSH host key for %s (received %s, not in %q); verify the fingerprint out-of-band before adding the host key, or set --scp-accept-new", hostname, fp, knownHostsPath)
+		}
+		return err
 	}
-	path := filepath.Join(idFileDir, "config")
+}
+
+func loadSSHConfig() (*ssh_config.Config, error) {
+	path := filepath.Join(sshHomeDir(), "config")
 	f, err := os.Open(path)
 	if err != nil {
 		// No config is fine; act like empty config.

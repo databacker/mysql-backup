@@ -127,6 +127,7 @@ The following are the environment variables, CLI flags and configuration file op
 | path-style addressing for S3 bucket instead of default virtual-host-style addressing | BR | `aws-path-style` | `AWS_PATH_STYLE` | `dump.targets[s3-target].pathStyle` |  |
 | SMB username, used only if a target does not have one | BRP | `smb-user` | `SMB_USER` | `dump.targets[smb-target].username` |  |
 | SMB password, used only if a target does not have one | BRP | `smb-pass` | `SMB_PASS` | `dump.targets[smb-target].password` |  |
+| allow unknown SSH host keys for SCP without modifying `known_hosts` (still rejects mismatched keys) | BRP | `scp-accept-new` | `SCP_ACCEPT_NEW` |  | `false` |
 | compression to use, one of: `bzip2`, `gzip`, `none` | BP | `compression` | `DB_DUMP_COMPRESSION` | `dump.compression` | `gzip` |
 | whether to include triggers | B | `triggers` | `DB_DUMP_TRIGGERS` | `dump.triggers` | `false` |
 | whether to include stored procedures and routines | B | `routines` | `DB_DUMP_ROUTINES` | `dump.routines` | `true` |

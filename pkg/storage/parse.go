@@ -56,7 +56,11 @@ func ParseURL(url string, creds credentials.Creds) (Storage, error) {
 		}
 		store = s3.New(*u, opts...)
 	case "scp":
-		store = scp.New(*u)
+		opts := []scp.Option{}
+		if creds.SSH.AcceptNewHostKey {
+			opts = append(opts, scp.WithAcceptNewHostKey(true))
+		}
+		store = scp.New(*u, opts...)
 	default:
 		return nil, fmt.Errorf("unknown url protocol: %s", u.Scheme)
 	}

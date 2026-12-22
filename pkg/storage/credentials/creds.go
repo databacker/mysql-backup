@@ -3,6 +3,11 @@ package credentials
 type Creds struct {
 	SMB SMBCreds
 	AWS AWSCreds
+	SSH SSHCreds
+}
+
+type SSHCreds struct {
+	AcceptNewHostKey bool
 }
 
 type SMBCreds struct {
