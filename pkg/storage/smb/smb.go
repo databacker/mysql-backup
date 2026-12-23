@@ -57,7 +57,7 @@ func (s *SMB) Pull(ctx context.Context, source, target string, logger *log.Entry
 		err    error
 	)
 	err = s.exec(s.url, func(fs *smb2.Share, sharepath string) error {
-		smbFilename := fmt.Sprintf("%s%c%s", sharepath, smb2.PathSeparator, filepath.Base(strings.ReplaceAll(target, ":", "-")))
+		smbFilename := fmt.Sprintf("%s%c%s", sharepath, smb2.PathSeparator, s.Clean(source))
 		smbFilename = strings.TrimPrefix(smbFilename, fmt.Sprintf("%c", smb2.PathSeparator))
 
 		to, err := os.Create(target)
