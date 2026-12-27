@@ -155,7 +155,12 @@ func (s *S3) ReadDir(ctx context.Context, dirname string, logger *log.Entry) ([]
 	// Call ListObjectsV2 with your bucket and prefix
 	// ensure that there is no leading /
 	p := strings.TrimPrefix(filepath.Join(s.url.Path, dirname), "/")
-	result, err := client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{Bucket: aws.String(s.url.Hostname()), Prefix: aws.String(filepath.Join(p, dirname))})
+	// S3 matches the prefix as a plain string: without a trailing /, "db" also
+	// matches "db-staging/..."
+	if p != "" {
+		p += "/"
+	}
+	result, err := client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{Bucket: aws.String(s.url.Hostname()), Prefix: aws.String(p)})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list objects, %v", err)
 	}
