@@ -15,7 +15,8 @@ func IsIntegration() bool {
 }
 
 func CheckSkipIntegration(t *testing.T, name string) {
+	t.Helper()
 	if !IsIntegration() {
-		t.Skipf("Skipping integration test %s, set %s to run", integrationTestEnvVar, name)
+		t.Skipf("Skipping integration test %s, set %s to run", name, integrationTestEnvVar)
 	}
 }

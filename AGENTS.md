@@ -25,7 +25,7 @@ make integration_test           # Docker required; 20-minute timeout
 
 `make unit_test` runs `go test -v ./...`; integration tests skip unless `TEST_INTEGRATION` is enabled. `make test` includes both unit and integration tests. CI also runs golangci-lint.
 
-Integration tests in `test/` launch database and storage containers and require image pulls and host bind mounts. The actual gate is `TEST_INTEGRATION=true`, not the `integration` build tag described in `test/README.md`. `docs/contributing.md` also contains obsolete test instructions. Prefer the Makefile and current test code. Avoid `keepcontainers`: its teardown implementation currently conflicts with the default one.
+Integration tests in `test/` require Docker, image pulls, and host bind mounts. Run them with `make integration_test` (`TEST_INTEGRATION=true`, no build tag needed). See `test/README.md` for focused runs, suite structure, and diagnostics.
 
 ## Making changes
 

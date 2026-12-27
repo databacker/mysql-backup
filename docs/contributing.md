@@ -8,18 +8,13 @@ There are 2 builds: 1 for version based on the git tag, and another for the part
 
 ## Tests
 
-The tests all run in docker containers, to avoid the need to install anything other than `make` and `docker`, and even can run over remote docker connections, avoiding any local bind-mounts. To run all tests:
+Use the Go version from `go.mod` and a running Docker daemon for integration tests:
 
-```
+```sh
+make unit_test
+make integration_test
+# or both:
 make test
 ```
 
-To run with debugging
-
-```
-make test DEBUG=debug
-```
-
-The above will generate _copious_ outputs, so you might want to redirect stdout and stderr to a file.
-
-This runs each of the several testing targets, each of which is a script in `test/test_*.sh`, which sets up tests, builds containers, runs the tests, and collects the output.
+See [the integration test guide](../test/README.md) for prerequisites, focused runs, and diagnostics. CI builds the binary, runs golangci-lint and `make vet`, then runs unit and integration tests once each.

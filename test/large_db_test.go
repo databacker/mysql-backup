@@ -17,10 +17,6 @@ func setupLargeDatabase(db *sql.DB, count uint, size uint64) error {
 	for i := uint(1); i <= count; i++ {
 		databases = append(databases, fmt.Sprintf("db%02d", i))
 	}
-	// This function is a placeholder for setting up a large database.
-	// It can be used to create a database with a significant amount of data
-	// to test the performance and functionality of the backup system.
-	// For now, it does nothing.
 	var createDatabases = func(db *sql.DB, databases []string) error {
 		createCmd := `CREATE DATABASE IF NOT EXISTS %s; USE %s;
 		DROP TABLE IF EXISTS big1;
@@ -80,9 +76,8 @@ func setupLargeDatabase(db *sql.DB, count uint, size uint64) error {
 		return nil
 	}
 
-	// grow each database until an individual dump takes > target time (30 seconds)
-	// calculate the desired size in MB
-	desiredSizeMB := (size + 1023) / 1024 / 1024
+	// Round up to the next MiB.
+	desiredSizeMB := (size + 1024*1024 - 1) / (1024 * 1024)
 	// calculate the number of rows needed to reach the desired size
 	batch := desiredSizeMB * 1024 * 1024 / 4096
 	if err := createDatabases(db, databases); err != nil {

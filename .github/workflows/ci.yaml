@@ -67,7 +67,7 @@ jobs:
     - name: vet
       run: make vet
     - name: Test
-      run: make test
+      run: make unit_test
     - name: Integration Test
       run: make integration_test
     - name: Set up QEMU

@@ -1,22 +1,31 @@
 package test
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 
 	"github.com/moby/moby/client"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 func startDatabase(dc *dockerContext, baseDir, image, name string) (containerPort, error) {
-	resp, err := dc.cli.ImagePull(context.Background(), image, client.ImagePullOptions{})
+	opts := client.ImagePullOptions{}
+	if platform := fixturePlatform(image); platform != nil {
+		opts.Platforms = []ocispec.Platform{*platform}
+	}
+	resp, err := dc.cli.ImagePull(dc.ctx, image, opts)
 	if err != nil {
 		return containerPort{}, fmt.Errorf("failed to pull mysql image: %v", err)
 	}
-	_, _ = io.Copy(os.Stdout, resp)
-	_ = resp.Close()
+	pullErr := dc.consumeDockerProgress(resp)
+	closeErr := resp.Close()
+	if pullErr != nil {
+		return containerPort{}, fmt.Errorf("pull database image: %w", pullErr)
+	}
+	if closeErr != nil {
+		return containerPort{}, closeErr
+	}
 
 	// start the mysql container; configure it for lots of debug logging, in case we need it
 	mysqlConf := `
@@ -53,4 +62,13 @@ log_queries_not_using_indexes = 1
 		return containerPort{}, fmt.Errorf("failed to start mysql container: %v", err)
 	}
 	return containerPort{name: name, id: cid, port: port}, nil
+}
+
+// This pinned Percona release only publishes amd64 images. Docker Desktop
+// needs emulation on ARM; other fixtures use the daemon's native architecture.
+func fixturePlatform(image string) *ocispec.Platform {
+	if image == perconaImage {
+		return &ocispec.Platform{OS: "linux", Architecture: "amd64"}
+	}
+	return nil
 }

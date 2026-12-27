@@ -1,3 +1,5 @@
+//go:build !keepcontainers
+
 package test
 
 import "fmt"
