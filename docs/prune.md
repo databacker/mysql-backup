@@ -61,3 +61,14 @@ This means that the filename must be of a known pattern.
 
 As of this writing, pruning only work for backup files whose filename uses the default naming scheme, as described in
 ["Dump File" in backup documentation](./backup.md#dump-file). We hope to support custom filenames in the future.
+
+## Which files a prune covers
+
+A prune looks only at the files of the target you give it, and applies the retention to each target separately.
+
+For S3, the path of the target URL is a directory. The target `s3://bucket/db` covers the objects whose keys start with
+`db/`, including those in subdirectories below it. It does not cover `db-staging/`, `db.old/` or other keys that merely start
+with the same characters. A target without a path, `s3://bucket`, covers the whole bucket.
+
+Earlier versions matched the path as a plain string prefix. If you relied on that, for example one `s3://bucket/db` target to
+prune both `db-1/` and `db-2/`, configure a target for each directory.
