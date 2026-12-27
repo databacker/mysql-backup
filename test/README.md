@@ -1,81 +1,49 @@
-# Integration Tests
+# Integration tests
 
-This folder contains integration tests. They are executed only if the go tag `integration` is set, e.g.
+Run from the repository root with Go (see `go.mod`) and a running Docker daemon:
 
-```bash
-go test -tags=integration
+```sh
+make unit_test          # Docker tests skip; harness regression tests still run
+make integration_test   # enables TEST_INTEGRATION, disables caching, 20m timeout
+make test               # both
 ```
 
-As part of the process, it starts mysql, smb and s3 containers, and then runs the tests against them.
-When it is done, it tears them down.
+The Go Docker client uses `DOCKER_HOST`, not the Docker CLI's selected context. If Docker Desktop is available through a non-default socket, set the endpoint before running:
 
-If you wish to keep the containers, for example, for inspection, then run it with the `keepcontainers` tag, e.g.
-
-```bash
-go test -tags=integration,keepcontainers
+```sh
+export DOCKER_HOST="$(docker context inspect --format '{{.Endpoints.docker.Host}}')"
 ```
 
-If you wish to see the logs from the various containers - smb, s3, mysql - before they are torn down, then run it
-with the `logs` tag, e.g.
+The Docker daemon must be local and able to bind-mount the host's temporary directories. The pinned Percona fixture is amd64-only and requires Docker emulation on ARM hosts. Tests pull database images and build the SMB fixture image. Published ports bind to loopback and use dynamically assigned ports. S3 uses an in-process HTTP server backed by gofakes3, not a real S3 service.
 
-```bash
-go test -tags=integration,logs
+Select a suite or case with Go's `-run` filter:
+
+```sh
+TEST_INTEGRATION=true go test -count=1 -v ./test -run '^TestIntegrationBackup$/^full$' -timeout=20m
+TEST_INTEGRATION=true go test -count=1 -v ./test -run '^TestIntegrationVariants$' -timeout=20m
+TEST_INTEGRATION=true go test -count=1 -v ./test -run '^TestIntegrationParallelDatabases$' -timeout=20m
+TEST_INTEGRATION=true go test -count=1 -v ./test -run '^TestIntegrationCLI$' -timeout=20m
 ```
 
-## How it works
+`TEST_INTEGRATION` is the runtime gate; the `integration` build tag is unnecessary. Each top-level suite runs independently and may run concurrently. Target cases within a backup suite run sequentially and use unique storage prefixes. SMB and S3 start only when a selected target needs them.
 
-There are three containers started:
+## Layout
 
-* mysql
-* smb
-* s3
+- `containers_test.go`, `start_database_test.go`: Docker lifecycle, bounded readiness probes, exec output capture, failure logs, and immediate cleanup registration.
+- `smb_readiness_test.go`: protocol readiness for guest, authenticated, and domain-qualified SMB access, including mounting shares and creating/removing a probe file. A listening TCP port alone is insufficient; only setup probes are retried, not backup assertions.
+- `fixture_test.go`, `testdata/seed.sql`: deterministic SQL fixture and independently generated native `mysqldump` references.
+- `backup_test.go`, `backup_helpers_test.go`: table-driven dump options and transport cases; complete archive/member checks and normalized SQL comparisons.
+- `concurrency_test.go`, `dbmetrics_test.go`: dedicated backup-user connection bounds, observed overlap, and coverage of every database in the archive.
+- `variant_test.go`: MySQL/MariaDB/Percona detection, without MySQL-specific privilege grants.
+- `cli_test.go`: built CLI smoke test for real command wiring and failure exit status.
+- `archive_helpers_test.go`: fast regression tests for the assertions themselves, including large lines, stream failures, and damaged archives.
 
-These are all started using the golang docker API. Each of these has their port exposed to the host machine.
-The startup process lets docker pick the port, and then finds it.
+Most cases call `core.Executor` directly. Restore integration coverage is a separate next step; current backup checks do not prove recoverability.
 
-At that point, each test in the list of tests is run bu invoking `mysql-backup` directly on the host machine,
-pointing it at the various targets. `mysql-backup` is **not** invoked as a subprocess, but rather as a library call.
-This does leave the possibility of a bug in how the CLI calls the library, but we accept that risk as reasonable.
+## Cleanup and diagnostics
 
-Because the SMB and S3 containers save to local directories, the place to check the results needs to be mounted into
-the containers.
+Containers get unique names and the `mysqltest` label. Resource creation registers `t.Cleanup` immediately, including on partial setup failure. Failed suites print container logs before removal. To print logs on success too, use `-tags=logs`. To retain containers for inspection, use `-tags=keepcontainers` (host temporary files are still cleaned up).
 
-On startup, the test creates a temporary working directory, henceforth called `base`. All files are saved to somewhere
-inside base, whether as a file target for backups with target of file://dir or /dir, or for an S3 or SMB target inside
-their respective containers, or for storing pre/post backup/restore scripts.
+For abandoned runs, `make clean-test` removes **all** containers labeled `mysqltest`; do not run it while another test invocation is active.
 
-The structure of the base directory is as follows. Keep in mind that we have one single SMB and S3 container each, so the
-directory is shared among different backups. That means we need to distinguish among targets that we pass to the
-containers. Further, they might run in parallel, so it is important that the different activities do not trounce each other.
-
-We resolve this by having each backup target get its own directory under `base/backups/`. The name of the directory
-cannot be based just on the target, as that might be reused. We also try to avoid sequence numbers, as they are not very
-helpful. Instead, each target gets a random directory name. This is then appended to the target.
-
-Here are some examples, assuming that the base is `/tmp/mysql-backup-test-abcd123` and the random generated number
-is `115647`:
-
-* `file://dir` -> `/tmp/mysql-backup-test-abcd123/backups/dir/115647`
-* `s3://s3/bucket1` -> `s3://s3/bucket1/115647` ; which, since `/tmp/mysql-backup-test-abcd123/` is mounted to the
-  container, becomes `/tmp/mysql-backup-test-abcd123/backups/s3/bucket1/115647`
-* `smb://smb/path2` -> `smb://smb/path2/115647` ; which, since `/tmp/mysql-backup-test-abcd123/` is mounted to the
-  container, becomes `/tmp/mysql-backup-test-abcd123/backups/smb/path2/115647`
-
-In order to keep it simple, we have the test target be the basic, e.g. `smb://smb/noauth` or `/backups`, and then we
-add the rest of the path to the caller before passing it on to `mysql-backup`.
-
-Structure of base is:
-
-base/ - base of the backup area
-    backup.sql - the backup we take manually at the beginning, for comparison
-	backups/ - the directory where backups are stored
-		15674832/ - one target's backup
-		88725436/ - another target's backup
-
-## Databases in Parallel
-
-The behaviour of backing up multiple databases in parallel can have an impact on connections.
-
-To test management, there is a database test `TestIntegration/parallel_databases`. It sets up a database server
-with multiples databases, each with a table of a MB or a few. It then injects a delay on each backup of 10
-seconds, and then exits. Every second during the backup, it reports the number of connections.
+When adding cases, keep service setup inside the selected test, close SQL handles, pass credentials explicitly, and avoid process-wide environment or umask changes. Register cleanup in creation order so dependent resources are removed before their directories and clients.
