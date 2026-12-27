@@ -42,9 +42,8 @@ spec:
       - smbshare
 
   restore:
-    scripts:
-      preRestore: /path/to/prescripts/
-      postRestore: /path/to/postscripts/
+    preRestore: /path/to/prescripts/
+    postRestore: /path/to/postscripts/
 
   # database configuration
   database:

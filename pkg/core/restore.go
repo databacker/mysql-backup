@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path"
+	"path/filepath"
+	"strings"
 
 	"github.com/databacker/api/go/api"
 	"github.com/databacker/mysql-backup/pkg/archive"
+	"github.com/databacker/mysql-backup/pkg/compression"
 	"github.com/databacker/mysql-backup/pkg/database"
 	"github.com/databacker/mysql-backup/pkg/util"
 	"go.opentelemetry.io/otel/attribute"
@@ -18,7 +20,6 @@ import (
 const (
 	preRestoreDir  = "/scripts.d/pre-restore"
 	postRestoreDir = "/scripts.d/post-restore"
-	tmpRestoreFile = "/tmp/restorefile"
 )
 
 // Restore restore a specific backup into the database
@@ -29,6 +30,28 @@ func (e *Executor) Restore(ctx context.Context, opts RestoreOptions) error {
 	logger := e.Logger.WithField("run", opts.Run.String())
 	logger.Level = e.Logger.Level
 
+	// Download and extraction share an invocation-owned workspace, registered
+	// before Pull so partial downloads and hook failures are cleaned up too.
+	tmpdir, err := os.MkdirTemp("", "restore-")
+	if err != nil {
+		return fmt.Errorf("unable to create temporary working directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tmpdir) }()
+	tmpRestoreFile := filepath.Join(tmpdir, "backup")
+	extractDir := filepath.Join(tmpdir, "sql")
+	if err := os.Mkdir(extractDir, 0700); err != nil {
+		return err
+	}
+	if opts.Compressor == nil {
+		opts.Compressor = &compression.GzipCompressor{}
+	}
+	preDir, postDir := opts.PreRestoreScripts, opts.PostRestoreScripts
+	if preDir == "" {
+		preDir = preRestoreDir
+	}
+	if postDir == "" {
+		postDir = postRestoreDir
+	}
 	logger.Info("beginning restore")
 	_, pullSpan := tracer.Start(ctx, string(api.BackupSpanPullFile))
 	pullSpan.SetAttributes(
@@ -50,24 +73,17 @@ func (e *Executor) Restore(ctx context.Context, opts RestoreOptions) error {
 	logger.Debugf("completed copying %d bytes", copied)
 
 	// execute pre-restore scripts if any
-	if err := preRestore(ctx, opts.Target.URL()); err != nil {
+	if err := preRestore(ctx, opts.Target.URL(), preDir); err != nil {
 		return fmt.Errorf("error running pre-restore: %v", err)
 	}
 
 	logger.Debugf("restoring via %s protocol, temporary file location %s", opts.Target.Protocol(), tmpRestoreFile)
 
-	// successfully download file, now restore it
-	tmpdir, err := os.MkdirTemp("", "restore")
-	if err != nil {
-		return fmt.Errorf("unable to create temporary working directory: %v", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpdir) }()
 	f, err := os.Open(tmpRestoreFile)
-	if f == nil {
+	if err != nil {
 		return fmt.Errorf("unable to read the temporary download file: %v", err)
 	}
 	defer func() { _ = f.Close() }()
-	defer func() { _ = os.Remove(tmpRestoreFile) }()
 
 	// create my tar reader to put the files in the directory
 	_, tarSpan := tracer.Start(ctx, string(api.BackupSpanInputTar))
@@ -77,17 +93,25 @@ func (e *Executor) Restore(ctx context.Context, opts RestoreOptions) error {
 		tarSpan.End()
 		return fmt.Errorf("unable to create an uncompressor: %v", err)
 	}
-	if err := archive.Untar(cr, tmpdir); err != nil {
+	if closer, ok := cr.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
+	}
+	if err := archive.Untar(cr, extractDir); err != nil {
 		tarSpan.SetStatus(codes.Error, fmt.Sprintf("error extracting the file: %v", err))
 		tarSpan.End()
 		return fmt.Errorf("error extracting the file: %v", err)
+	}
+	// tar EOF does not necessarily consume a compressor's checksum/trailer.
+	if _, err := io.Copy(io.Discard, cr); err != nil {
+		tarSpan.End()
+		return fmt.Errorf("error reading compressed backup: %w", err)
 	}
 	tarSpan.SetStatus(codes.Ok, "completed")
 	tarSpan.End()
 
 	// run through each file and apply it
 	dbRestoreCtx, dbRestoreSpan := tracer.Start(ctx, string(api.BackupSpanDatabaseRestore))
-	files, err := os.ReadDir(tmpdir)
+	files, err := os.ReadDir(extractDir)
 	if err != nil {
 		dbRestoreSpan.SetStatus(codes.Error, fmt.Sprintf("failed to find extracted files to restore: %v", err))
 		dbRestoreSpan.End()
@@ -99,16 +123,21 @@ func (e *Executor) Restore(ctx context.Context, opts RestoreOptions) error {
 	)
 	for _, f := range files {
 		// ignore directories
-		if f.IsDir() {
+		if f.IsDir() || !strings.HasSuffix(f.Name(), ".sql") {
 			continue
 		}
-		file, err := os.Open(path.Join(tmpdir, f.Name()))
+		file, err := os.Open(filepath.Join(extractDir, f.Name()))
 		if err != nil {
-			continue
+			dbRestoreSpan.End()
+			return fmt.Errorf("open SQL member %q: %w", f.Name(), err)
 		}
 		defer func() { _ = file.Close() }()
 		readers = append(readers, file)
 		fileNames = append(fileNames, f.Name())
+	}
+	if len(readers) == 0 {
+		dbRestoreSpan.End()
+		return fmt.Errorf("backup contains no SQL files")
 	}
 	dbRestoreSpan.SetAttributes(attribute.StringSlice(string(api.BackupAttrFiles), fileNames))
 	if err := database.Restore(dbRestoreCtx, opts.DBConn, opts.DatabasesMap, readers); err != nil {
@@ -120,29 +149,29 @@ func (e *Executor) Restore(ctx context.Context, opts RestoreOptions) error {
 	dbRestoreSpan.End()
 
 	// execute post-restore scripts if any
-	if err := postRestore(ctx, opts.Target.URL()); err != nil {
-		return fmt.Errorf("error running post-restove: %v", err)
+	if err := postRestore(ctx, opts.Target.URL(), postDir); err != nil {
+		return fmt.Errorf("error running post-restore: %v", err)
 	}
 	return nil
 }
 
 // run pre-restore scripts, if they exist
-func preRestore(ctx context.Context, target string) error {
+func preRestore(ctx context.Context, target, dir string) error {
 	// construct any additional environment
 	env := map[string]string{
 		"DB_RESTORE_TARGET": target,
 	}
 	ctx, span := util.GetTracerFromContext(ctx).Start(ctx, string(api.BackupSpanPreRestore))
 	defer span.End()
-	return runScripts(ctx, preRestoreDir, env)
+	return runScripts(ctx, dir, env)
 }
 
-func postRestore(ctx context.Context, target string) error {
+func postRestore(ctx context.Context, target, dir string) error {
 	// construct any additional environment
 	env := map[string]string{
 		"DB_RESTORE_TARGET": target,
 	}
 	ctx, span := util.GetTracerFromContext(ctx).Start(ctx, string(api.BackupSpanPostRestore))
 	defer span.End()
-	return runScripts(ctx, postRestoreDir, env)
+	return runScripts(ctx, dir, env)
 }

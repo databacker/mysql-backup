@@ -47,7 +47,7 @@ func runScript(ctx context.Context, dir string, f fs.DirEntry, env map[string]st
 	for k, v := range env {
 		envSlice = append(envSlice, fmt.Sprintf("%s=%s", k, v))
 	}
-	cmd := exec.Command(path.Join(dir, f.Name()))
+	cmd := exec.CommandContext(ctx, path.Join(dir, f.Name()))
 	cmd.Env = envSlice
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("error running file %s: %v", f.Name(), err)
