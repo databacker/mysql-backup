@@ -61,7 +61,7 @@ func restoreCmd(passedExecs execs, cmdConfig *cmdConfiguration) (*cobra.Command,
 				compressor      compression.Compressor
 				err             error
 			)
-			if cmdConfig.configuration != nil && cmdConfig.configuration.Dump.Compression != nil {
+			if cmdConfig.configuration != nil && cmdConfig.configuration.Dump != nil && cmdConfig.configuration.Dump.Compression != nil {
 				compressionAlgo = *cmdConfig.configuration.Dump.Compression
 			}
 			compressionVar := v.GetString("compression")
@@ -133,6 +133,17 @@ func restoreCmd(passedExecs execs, cmdConfig *cmdConfiguration) (*cobra.Command,
 				DatabasesMap: databasesMap,
 				DBConn:       cmdConfig.dbconn,
 				Run:          uid,
+			}
+			restoreOpts.PreRestoreScripts = v.GetString("pre-restore-scripts")
+			restoreOpts.PostRestoreScripts = v.GetString("post-restore-scripts")
+			if cfg := cmdConfig.configuration; cfg != nil && cfg.Restore != nil {
+				scripts := cfg.Restore
+				if restoreOpts.PreRestoreScripts == "" && scripts.PreRestore != nil {
+					restoreOpts.PreRestoreScripts = *scripts.PreRestore
+				}
+				if restoreOpts.PostRestoreScripts == "" && scripts.PostRestore != nil {
+					restoreOpts.PostRestoreScripts = *scripts.PostRestore
+				}
 			}
 			startupSpan.End()
 			if err := executor.Restore(ctx, restoreOpts); err != nil {

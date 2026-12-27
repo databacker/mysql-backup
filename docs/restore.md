@@ -103,13 +103,13 @@ the db backup and a second tarball with the contents of a WordPress install on
 In order to perform pre-restore processing, set the pre-restore processing directory, and `mysql-backup`
 will execute any file that ends in `.sh`. For example:
 
-* Environment variable: `DB_DUMP_PRE_RESTORE_SCRIPTS=/scripts.d/pre-restore`
+* Environment variable: `DB_RESTORE_PRE_RESTORE_SCRIPTS=/scripts.d/pre-restore`
 * Command line: `restore --pre-restore-scripts=/scripts.d/pre-restore`
 * Config file:
 ```yaml
 restore:
-    scripts:
-        pre-restore: /scripts.d/pre-restore
+    preRestore: /scripts.d/pre-restore
+    postRestore: /scripts.d/post-restore
 ```
 
 When running in a container, these are set automatically to `/scripts.d/pre-restore` and `/scripts.d/post-restore`
@@ -155,3 +155,13 @@ When the restore runs, it will do the following:
 
 If the dump file does *not* have the `USE <database>;` statement in it, for example, if it was created with
 `mysql-backup dump --no-database-name`, then it simply restores as is. Be careful with this.
+
+### Recovery behavior and limitations
+
+Each restore uses its own temporary workspace, including for the downloaded archive. The workspace is removed on success or failure. The archive must contain SQL files with a `.sql` extension; non-SQL sidecar files are not executed. Compression integrity is checked before SQL execution.
+
+Restore temporarily disables foreign-key checks on its dedicated SQL connection so compact dumps can create child tables before their parents. It restores the previous setting before returning the connection to the pool. As with native imports that disable these checks, re-enabling them does not retroactively validate imported rows.
+
+A failed restore can leave databases or tables behind because MySQL DDL can commit implicitly. Inspect or reset the destination before retrying. Post-restore hooks run only after successful SQL execution; a post-hook failure is reported even though the SQL has already been restored.
+
+Database mappings replace `CREATE DATABASE` and `USE` statements. They do not rewrite schema-qualified names inside views or routines, so those objects may still reference the original schema and fail when that schema is absent.

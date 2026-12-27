@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var (
@@ -15,15 +18,40 @@ var (
 	createRegex = regexp.MustCompile(`(?i)^(CREATE\s+DATABASE\s*(\/\*.*\*\/\s*)?` + "`" + `)([^\s]+)(` + "`" + `\s*(\s*\/\*.*\*\/\s*)?\s*;$)`)
 )
 
-func Restore(ctx context.Context, dbconn *Connection, databasesMap map[string]string, readers []io.ReadSeeker) error {
+func Restore(ctx context.Context, dbconn *Connection, databasesMap map[string]string, readers []io.ReadSeeker) (restoreErr error) {
 	db, err := dbconn.MySQL()
 	if err != nil {
 		return fmt.Errorf("failed to open connection to database: %v", err)
 	}
 
+	// Compact dumps omit FOREIGN_KEY_CHECKS setup. Pin one connection so the
+	// import can create tables in archive order and restore its session state
+	// before returning the connection to the pool, including on SQL failures.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	var foreignKeyChecks int
+	if err := conn.QueryRowContext(ctx, "SELECT @@SESSION.FOREIGN_KEY_CHECKS").Scan(&foreignKeyChecks); err != nil {
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, "SET SESSION FOREIGN_KEY_CHECKS=0"); err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if _, err := conn.ExecContext(cleanup, fmt.Sprintf("SET SESSION FOREIGN_KEY_CHECKS=%d", foreignKeyChecks)); err != nil {
+			restoreErr = errors.Join(restoreErr, fmt.Errorf("reset foreign key checks: %w", err))
+			// Discard a connection whose session could not be reset.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+	}()
+
 	// load data into database by reading from each reader
 	for _, r := range readers {
-		tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+		tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 		if err != nil {
 			return fmt.Errorf("failed to restore database: %w", err)
 		}
@@ -96,7 +124,7 @@ func Restore(ctx context.Context, dbconn *Connection, databasesMap map[string]st
 				}
 			}
 			// we hit a break, so we have the entire transaction
-			if _, err := tx.Exec(current); err != nil {
+			if _, err := tx.ExecContext(ctx, current); err != nil {
 				_ = tx.Rollback()
 				return fmt.Errorf("failed to restore database: %w", err)
 			}
@@ -108,7 +136,7 @@ func Restore(ctx context.Context, dbconn *Connection, databasesMap map[string]st
 		}
 		// if there's any leftover SQL (for example last statement without newline), execute it
 		if strings.TrimSpace(current) != "" {
-			if _, err := tx.Exec(current); err != nil {
+			if _, err := tx.ExecContext(ctx, current); err != nil {
 				_ = tx.Rollback()
 				return fmt.Errorf("failed to restore database: %w", err)
 			}

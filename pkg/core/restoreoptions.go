@@ -8,10 +8,12 @@ import (
 )
 
 type RestoreOptions struct {
-	Target       storage.Storage
-	TargetFile   string
-	DBConn       *database.Connection
-	DatabasesMap map[string]string
-	Compressor   compression.Compressor
-	Run          uuid.UUID
+	PreRestoreScripts  string
+	PostRestoreScripts string
+	Target             storage.Storage
+	TargetFile         string
+	DBConn             *database.Connection
+	DatabasesMap       map[string]string
+	Compressor         compression.Compressor
+	Run                uuid.UUID
 }
