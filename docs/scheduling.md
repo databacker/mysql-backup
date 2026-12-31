@@ -41,6 +41,17 @@ This is useful for one-offs, or if `mysql-backup` is being run via an external s
 or [kubernetes cron jobs](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/), and thus
 don't want `mysql-backup` to do the scheduling internally.
 
+#### Monitoring runs from an external scheduler
+
+When run once, `mysql-backup` exits with a non-zero status if the dump, an upload or the prune fails. An external scheduler can pass that status to a heartbeat monitor, which also alerts you when a run never happens. This works with any Healthchecks.io-compatible ping URL (for example [Healthchecks.io](https://healthchecks.io/) or [Heartbell](https://heartbell.dev/?ref=mysql-backup-docs)):
+
+```sh
+# crontab: daily at 03:00
+0 3 * * * curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/your-uuid/start; docker run --rm --env-file /etc/mysql-backup.env -e DB_DUMP_ONCE=true -v /local/file/path:/db databack/mysql-backup dump; curl -fsS -m 10 --retry 5 -o /dev/null https://hc-ping.com/your-uuid/$?
+```
+
+`/etc/mysql-backup.env` holds `DB_SERVER`, `DB_USER`, `DB_PASS` and `DB_DUMP_TARGET=/db`, so the password stays out of the crontab and the process list. `/start` marks the run as started and `/$?` reports the exit status: `0` is success, anything else is a failure. The `;` separators make sure an unreachable monitor never stops the backup.
+
 ### Cron Scheduling
 
 You can set a cron schedule via:
