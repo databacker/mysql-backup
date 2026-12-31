@@ -148,10 +148,6 @@ func (data *Data) Dump() error {
 		return err
 	}
 
-	if err := data.selectSchema(); err != nil {
-		return err
-	}
-
 	// Start the read only transaction and defer the rollback until the end
 	// This way the database will have the exact state it did at the begining of
 	// the backup and nothing can be accidentally committed
@@ -161,6 +157,10 @@ func (data *Data) Dump() error {
 	defer func() {
 		_ = data.rollback()
 	}()
+
+	if err := data.selectSchema(); err != nil {
+		return err
+	}
 
 	if err := data.getCharsetCollections(); err != nil {
 		return err
@@ -265,12 +265,14 @@ func (data *Data) Dump() error {
 
 // MARK: - Private methods
 
-// selectSchema selects a specific schema to use
+// selectSchema selects a specific schema to use. It runs inside the transaction,
+// because USE only applies to one connection, and the pool may hand the
+// transaction a connection on which a parallel dump selected another schema.
 func (data *Data) selectSchema() error {
 	if data.Schema == "" {
 		return errors.New("cannot select schema when one is not provided")
 	}
-	_, err := data.Connection.Exec("USE `" + data.Schema + "`")
+	_, err := data.tx.Exec("USE `" + data.Schema + "`")
 	return err
 }
 
