@@ -80,6 +80,8 @@ const (
 )
 
 // takes a *metaData
+// The rows are read over a utf8mb4 connection, so SET NAMES must be utf8mb4 too,
+// whatever the default character set of the database is.
 const headerTmpl = `-- Go SQL Dump {{ .DumpVersion }}
 --
 -- Host: {{.Host}}    Database: {{.Database}}
@@ -89,7 +91,7 @@ const headerTmpl = `-- Go SQL Dump {{ .DumpVersion }}
 /*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
 /*!40101 SET @OLD_CHARACTER_SET_RESULTS=@@CHARACTER_SET_RESULTS */;
 /*!40101 SET @OLD_COLLATION_CONNECTION=@@COLLATION_CONNECTION */;
-/*!50503 SET NAMES {{ .Charset }} */;
+/*!50503 SET NAMES utf8mb4 */;
 /*!40103 SET @OLD_TIME_ZONE=@@TIME_ZONE */;
 /*!40103 SET TIME_ZONE='+00:00' */;
 /*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS, UNIQUE_CHECKS=0 */;

@@ -1,6 +1,9 @@
 package mysql
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestIsIgnoredTable(t *testing.T) {
 	tests := []struct {
@@ -34,5 +37,22 @@ func TestIsIgnoredTable(t *testing.T) {
 					tt.tableName, got, tt.expected, tt.schema, tt.ignoreTables)
 			}
 		})
+	}
+}
+
+// The rows in a dump are always utf8mb4, also when the database has another default.
+func TestHeaderCharset(t *testing.T) {
+	data := &Data{}
+	if err := data.getTemplates(); err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	if err := data.headerTmpl.Execute(&out, metaData{Database: "old", Charset: "latin1", Collation: "latin1_swedish_ci"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"SET NAMES utf8mb4 ", "DEFAULT CHARACTER SET latin1 COLLATE latin1_swedish_ci "} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("header does not contain %q:\n%s", want, out.String())
+		}
 	}
 }

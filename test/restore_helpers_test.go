@@ -75,9 +75,11 @@ func seedRestoreExtras(t *testing.T, conn *database.Connection) {
 	db, err := conn.MySQL()
 	require.NoError(t, err)
 	for _, statement := range []string{
-		"CREATE DATABASE second", "CREATE DATABASE emptydb",
+		"CREATE DATABASE second CHARACTER SET latin1", "CREATE DATABASE emptydb",
 		"CREATE TABLE second.marker (id INT PRIMARY KEY, label VARCHAR(30))",
 		"INSERT INTO second.marker VALUES (1, 'second database')",
+		"CREATE TABLE second.words (id INT PRIMARY KEY, latin VARCHAR(30), txt VARCHAR(30) CHARACTER SET utf8mb4)",
+		"INSERT INTO second.words VALUES (1, 'café', 'שלום 😀')",
 		"CREATE TABLE tester.empty_table (id INT PRIMARY KEY)",
 		"CREATE TABLE tester.parent (id INT PRIMARY KEY)",
 		"INSERT INTO tester.parent VALUES (1)",
@@ -123,6 +125,7 @@ func restoreSnapshot(t *testing.T, conn *database.Connection, schema string) map
 		}
 	case "second":
 		snapshot["marker"] = querySnapshot(t, db, "SELECT id,label FROM second.marker ORDER BY id")
+		snapshot["words"] = querySnapshot(t, db, "SELECT id,latin,txt FROM second.words ORDER BY id")
 	}
 	return snapshot
 }
